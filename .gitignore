@@ -1,0 +1,42 @@
+# --- Secrets: never commit these ---
+google-services.json
+**/google-services.json
+# Your own copy of the rules, with your two real email addresses in it
+firestore.private.rules
+*.private.rules
+*.jks
+*.keystore
+keystore.properties
+local.properties
+service-account*.json
+fcm-sender*.json
+*-firebase-adminsdk-*.json
+.env
+.env.*
+
+# --- Android / Gradle build output ---
+.gradle/
+build/
+**/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.hprof
+output-metadata.json
+
+# --- IDE ---
+.idea/
+*.iml
+.DS_Store
+.kotlin/
+
+# --- Firebase CLI / Cloud Functions (later phases) ---
+.firebase/
+.firebaserc.local
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+functions/node_modules/
+functions/lib/

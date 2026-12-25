@@ -1,0 +1,192 @@
+rules_version = '2';
+
+// Twogether Firestore security rules.
+// Paste this whole file into: Firebase console → Firestore Database → Rules → Publish.
+//
+// These run on Google's servers for every read and write. Anything not allowed
+// below is denied, so even a modified copy of the app can't do more than this.
+//
+// ┌──────────────────────────────────────────────────────────────────────────┐
+// │ BEFORE PUBLISHING: put your two Google account emails in allowed() below, │
+// │ in lowercase, exactly as they appear in the app's account picker.         │
+// └──────────────────────────────────────────────────────────────────────────┘
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Who may use the backend at all ─────────────────────────────────────
+    function allowed() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in [
+          'first.person@example.com',   // ← you
+          'second.person@example.com'   // ← your partner
+        ];
+    }
+
+    function me() {
+      return request.auth.uid;
+    }
+
+    // A public key bundle: exactly {encryption, signing}, both strings.
+    function isKeys(k) {
+      return k is map
+        && k.keys().hasOnly(['encryption', 'signing'])
+        && k.keys().hasAll(['encryption', 'signing'])
+        && k.encryption is string && k.encryption.size() < 4000
+        && k.signing is string && k.signing.size() < 4000;
+    }
+
+    // ── Pairing codes: pairingCodes/{6 digits} ─────────────────────────────
+    // Created by the phone showing the code. Readable only if you know the
+    // exact code (no listing), valid for 10 minutes, never edited.
+    match /pairingCodes/{code} {
+      allow get: if allowed();
+      allow list: if false;
+      allow update: if false;
+      allow delete: if allowed();
+
+      allow create: if allowed()
+        && code.matches('^[0-9]{6}$')
+        && request.resource.data.keys().hasOnly(['creatorUid', 'creatorName', 'publicKeys', 'createdAt'])
+        && request.resource.data.creatorUid == me()
+        && request.resource.data.creatorName is string
+        && request.resource.data.creatorName.size() <= 60
+        && isKeys(request.resource.data.publicKeys)
+        && request.resource.data.createdAt == request.time;
+    }
+
+    // ── Pairs: pairs/{creatorUid}_{joinerUid} ──────────────────────────────
+    // Created by the phone that TYPED the code. The rules re-read the code
+    // document and check every detail, so the joiner can't invent or alter
+    // the creator's keys, use someone else's code, or use an expired one.
+    function validNewPair(pairId, d) {
+      let codeDoc = get(/databases/$(database)/documents/pairingCodes/$(d.code)).data;
+      let creator = codeDoc.creatorUid;
+      return d.keys().hasOnly(['members', 'publicKeys', 'names', 'code', 'createdAt'])
+        && d.code is string
+        && d.code.matches('^[0-9]{6}$')
+        && creator != me()
+        && request.time < codeDoc.createdAt + duration.value(10, 'm')
+        && pairId == creator + '_' + me()
+        && d.members == [creator, me()]
+        && d.publicKeys.keys().hasOnly([creator, me()])
+        && d.publicKeys[creator] == codeDoc.publicKeys
+        && isKeys(d.publicKeys[me()])
+        && d.names.keys().hasOnly([creator, me()])
+        && d.names[creator] == codeDoc.creatorName
+        && d.names[me()] is string
+        && d.names[me()].size() <= 60
+        && d.createdAt == request.time;
+    }
+
+    match /pairs/{pairId} {
+      // Only the two members can see a pair and its photos.
+      allow read: if allowed() && me() in resource.data.members;
+      allow create: if allowed() && validNewPair(pairId, request.resource.data);
+      // Keys never change after pairing. The ONLY allowed change is marking the
+      // pair as closing, the first step of unpairing (see photos below).
+      allow update: if allowed() && me() in resource.data.members
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['closing'])
+        && request.resource.data.closing == true;
+      // Either of you can unpair.
+      allow delete: if allowed() && me() in resource.data.members;
+    }
+
+    // ── Photos: pairs/{pairId}/photos/{day}_{senderUid}_{slot} ─────────────
+    // Only the two members of the pair can read or add photos, and only as
+    // themselves. The content is encrypted, so even a successful read shows
+    // nothing without the receiver's private key.
+    function pairOf(pairId) {
+      return get(/databases/$(database)/documents/pairs/$(pairId)).data;
+    }
+
+    function isMember(pairId) {
+      return me() in pairOf(pairId).members;
+    }
+
+    function isClosing(pairId) {
+      return pairOf(pairId).get('closing', false) == true;
+    }
+
+    // ── "Today", by the SERVER's clock ─────────────────────────────────────
+    // 330 minutes = UTC+05:30 (India). If you change AppConfig.DAY_TIME_ZONE in
+    // the app, change this number to match: minutes ahead of UTC, or negative if
+    // behind (UTC-05:00 is -300). See "Change the time zone" in SETUP.md.
+    // Returns e.g. "20261221", the same format the app uses.
+    function serverToday() {
+      let t = request.time + duration.value(330, 'm');
+      return string(t.year() * 10000 + t.month() * 100 + t.day());
+    }
+
+    match /pairs/{pairId}/photos/{photoId} {
+      allow read: if allowed() && isMember(pairId);
+
+      // Delete a photo if either:
+      //  - you're unpairing (the pair is marked closing), or
+      //  - it's from an earlier day (the receiving phone cleans up after
+      //    saving it to Memories). Today's photos can't be deleted, so a
+      //    deleted photo can never free up a slot for a 9th send.
+      allow delete: if allowed() && isMember(pairId)
+        && (isClosing(pairId) || resource.data.day < serverToday());
+
+      // THE 8-PER-DAY LIMIT. A photo's ID must be {day}_{me}_{slot} with slot
+      // 1-8 and day = today on the server's clock (a phone with a wrong clock
+      // can't send "tomorrow's" photos early). Photos are never overwritten.
+      // So each of you has exactly 8 possible photo IDs per day: a 9th
+      // upload has nowhere to go and is refused.
+      allow create: if allowed() && isMember(pairId) && !isClosing(pairId)
+        && request.resource.data.keys().hasOnly(
+             ['sender', 'day', 'slot', 'ciphertext', 'signature', 'createdAt'])
+        && request.resource.data.sender == me()
+        && request.resource.data.day == serverToday()
+        && request.resource.data.slot is int
+        && request.resource.data.slot >= 1
+        && request.resource.data.slot <= 8
+        // The ID must be exactly {day}_{me}_{slot}: one document per slot.
+        && photoId == request.resource.data.day + '_' + me() + '_' + string(request.resource.data.slot)
+        && request.resource.data.ciphertext is bytes
+        && request.resource.data.ciphertext.size() < 1000000
+        && request.resource.data.signature is bytes
+        && request.resource.data.signature.size() < 200
+        && request.resource.data.createdAt == request.time;
+
+      // Sent photos are never edited.
+      allow update: if false;
+    }
+
+    // ── Moods: pairs/{pairId}/moods/{uid} ──────────────────────────────────
+    // One document per person, overwritten each time. End-to-end encrypted
+    // like photos: Firebase only stores unreadable bytes. Only the two of you
+    // can read them; each can only write their own.
+    match /pairs/{pairId}/moods/{uid} {
+      allow read: if allowed() && isMember(pairId);
+
+      allow create, update: if allowed() && isMember(pairId) && !isClosing(pairId)
+        && uid == me()
+        && request.resource.data.keys().hasOnly(['ciphertext', 'signature', 'updatedAt'])
+        && request.resource.data.ciphertext is bytes
+        && request.resource.data.ciphertext.size() < 8192
+        && request.resource.data.signature is bytes
+        && request.resource.data.signature.size() < 200
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if allowed() && isMember(pairId) && (uid == me() || isClosing(pairId));
+    }
+
+    // ── Push addresses: pairs/{pairId}/devices/{uid} ───────────────────────
+    // Each phone's FCM token, so the other phone can send the "new photo"
+    // ping. Only the two of you can read them; each can only set their own.
+    match /pairs/{pairId}/devices/{uid} {
+      allow read: if allowed() && isMember(pairId);
+
+      allow create, update: if allowed() && isMember(pairId) && !isClosing(pairId)
+        && uid == me()
+        && request.resource.data.keys().hasOnly(['token', 'updatedAt'])
+        && request.resource.data.token is string
+        && request.resource.data.token.size() < 4096
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if allowed() && isMember(pairId) && (uid == me() || isClosing(pairId));
+    }
+  }
+}
