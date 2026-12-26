@@ -4,6 +4,19 @@ A private, end-to-end encrypted photo and mood sharing app for two people, with 
 home-screen widget. Runs entirely on Firebase's free **Spark** plan: no billing
 account, no Cloud Storage, no Cloud Functions.
 
+<table align="center">
+  <tr>
+    <td align="center"><img src="docs/images/widget.jpg" width="194" alt="Home screen with the Twogether widget showing a photo of a pink toy bunny, labelled sent 12:02 PM"></td>
+    <td align="center"><img src="docs/images/photo.jpg" width="210" alt="The app's main screen with today's photo from your partner and a button to send one back"></td>
+    <td align="center"><img src="docs/images/mood.jpg" width="278" alt="The mood pad with both partners' dots on it, and the What would help choices below"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>On your home screen</b></td>
+    <td align="center"><b>Today's photos</b></td>
+    <td align="center"><b>Tell your mood</b></td>
+  </tr>
+</table>
+
 ## Use it yourself
 
 There's no app to download here, on purpose. Each couple runs their own private
